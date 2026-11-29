@@ -412,8 +412,8 @@ describe("RPC prompt response semantics", () => {
 		}
 	});
 
-	it("returns and clears queued steering and follow-up messages", async () => {
-		const { lineHandler, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 500 });
+	it("clears pending follow-ups without retracting consumed immediate steering", async () => {
+		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 1000 });
 
 		try {
 			lineHandler(JSON.stringify({ id: "clear-start", type: "prompt", message: "Start" }));
@@ -447,6 +447,16 @@ describe("RPC prompt response semantics", () => {
 				expect(getPromptResponses(rpcIo.outputLines, "clear-follow-up")).toHaveLength(1);
 			});
 
+			// Immediate steering has already entered the replacement model request.
+			// clear_queue must only remove input that remains pending.
+			await vi.waitFor(() => {
+				expect(runtimeHost.session.agent.state.messages).toContainEqual(
+					expect.objectContaining({
+						role: "user",
+						content: [{ type: "text", text: "Change direction" }],
+					}),
+				);
+			});
 			lineHandler(JSON.stringify({ id: "clear", type: "clear_queue" }));
 			await vi.waitFor(() => {
 				expect(parseOutputLines(rpcIo.outputLines)).toContainEqual({
@@ -455,14 +465,52 @@ describe("RPC prompt response semantics", () => {
 					command: "clear_queue",
 					success: true,
 					data: {
-						steering: ["Change direction"],
+						steering: [],
 						followUp: ["Summarize when finished"],
 					},
 				});
 			});
 
-			await sleep(600);
+			await vi.waitFor(
+				() =>
+					expect(parseOutputLines(rpcIo.outputLines).some((record) => record.type === "agent_settled")).toBe(true),
+				{ timeout: 3000 },
+			);
+			expect(runtimeHost.session.agent.state.messages.filter((message) => message.role === "user")).toEqual([
+				expect.objectContaining({ content: [{ type: "text", text: "Start" }] }),
+				expect.objectContaining({ content: [{ type: "text", text: "Change direction" }] }),
+			]);
 			expect(parseOutputLines(rpcIo.outputLines).filter((record) => record.type === "agent_start")).toHaveLength(1);
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("clears both genuinely pending queues", async () => {
+		const { lineHandler, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
+		try {
+			lineHandler(JSON.stringify({ id: "s", type: "steer", message: "Pending steering" }));
+			await vi.waitFor(() =>
+				expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
+					expect.objectContaining({ id: "s", success: true }),
+				),
+			);
+			lineHandler(JSON.stringify({ id: "f", type: "follow_up", message: "Pending follow-up" }));
+			await vi.waitFor(() =>
+				expect(parseOutputLines(rpcIo.outputLines)).toContainEqual(
+					expect.objectContaining({ id: "f", success: true }),
+				),
+			);
+			lineHandler(JSON.stringify({ id: "clear-idle", type: "clear_queue" }));
+			await vi.waitFor(() =>
+				expect(parseOutputLines(rpcIo.outputLines)).toContainEqual({
+					id: "clear-idle",
+					type: "response",
+					command: "clear_queue",
+					success: true,
+					data: { steering: ["Pending steering"], followUp: ["Pending follow-up"] },
+				}),
+			);
 		} finally {
 			await cleanup();
 		}
