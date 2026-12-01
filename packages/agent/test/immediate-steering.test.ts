@@ -160,6 +160,7 @@ describe("immediate user steering", () => {
 		let firstRuns = 0;
 		let laterRuns = 0;
 		let toolSignal: AbortSignal | undefined;
+		let firstRequestSignal: AbortSignal | undefined;
 		let requests = 0;
 		const tools: AgentTool[] = [
 			{
@@ -189,22 +190,26 @@ describe("immediate user steering", () => {
 		const agent = new Agent({
 			initialState: { model, tools },
 			toolExecution: "sequential",
-			streamFn: () =>
-				completed(
+			streamFn: (_model, _context, options) => {
+				if (requests === 0) firstRequestSignal = options?.signal;
+				return completed(
 					++requests === 1
 						? answer([
 								{ type: "toolCall", id: "first-id", name: "first", arguments: {} },
 								{ type: "toolCall", id: "later-id", name: "later", arguments: {} },
 							])
 						: answer(),
-				),
+				);
+			},
 		});
 		const running = agent.prompt("original");
 		await started.promise;
 		agent.steer(user("stop the remaining edits"));
 		expect(toolSignal?.aborted).toBe(false);
+		const previousRequestWasAborted = firstRequestSignal?.aborted;
 		release.resolve();
 		await running;
+		expect(previousRequestWasAborted).toBe(false);
 		expect(firstRuns).toBe(1);
 		expect(laterRuns).toBe(0);
 		expect(requests).toBe(2);
