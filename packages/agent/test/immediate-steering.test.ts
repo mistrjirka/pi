@@ -315,12 +315,14 @@ describe("immediate user steering", () => {
 		});
 		const running = agent.prompt("original");
 		await started.promise;
+		agent.steeringMode = "one-at-a-time";
+		expect(agent.steeringMode).toBe("all");
 		agent.steer(user("first correction"));
 		agent.steer(user("second correction"));
 		expect(calls).toBe(1);
 		first.push({ type: "done", reason: "stop", message: answer() });
 		await running;
-		expect(calls).toBe(3);
+		expect(calls).toBe(2);
 		expect(agent.state.messages.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual([
 			[{ type: "text", text: "original" }],
 			"first correction",
@@ -335,10 +337,14 @@ describe("immediate user steering", () => {
 		const streamFn: StreamFn = (_model, _context, options) => {
 			calls++;
 			const stream = createAssistantMessageEventStream();
-			options?.signal?.addEventListener("abort", () => {
-				const error = { ...answer([]), stopReason: "aborted" as const, errorMessage: "Operation aborted" };
-				stream.push({ type: "error", reason: "aborted", error });
-			}, { once: true });
+			options?.signal?.addEventListener(
+				"abort",
+				() => {
+					const error = { ...answer([]), stopReason: "aborted" as const, errorMessage: "Operation aborted" };
+					stream.push({ type: "error", reason: "aborted", error });
+				},
+				{ once: true },
+			);
 			started.resolve();
 			return stream;
 		};

@@ -401,9 +401,9 @@ export class SettingsManager {
 
 	/** Migrate old settings format to new format */
 	private static migrateSettings(settings: Record<string, unknown>): Settings {
-		// Migrate queueMode -> steeringMode
-		if ("queueMode" in settings && !("steeringMode" in settings)) {
-			settings.steeringMode = settings.queueMode;
+		// Accept legacy settings files without retaining serial steering.
+		if ("queueMode" in settings || "steeringMode" in settings) {
+			settings.steeringMode = "all";
 			delete settings.queueMode;
 		}
 
@@ -754,11 +754,11 @@ export class SettingsManager {
 	}
 
 	getSteeringMode(): "all" | "one-at-a-time" {
-		return this.settings.steeringMode || SETTINGS_DEFAULTS.steeringMode;
+		return "all";
 	}
 
-	setSteeringMode(mode: "all" | "one-at-a-time"): void {
-		this.globalSettings.steeringMode = mode;
+	setSteeringMode(_mode: "all" | "one-at-a-time"): void {
+		this.globalSettings.steeringMode = "all";
 		this.markModified("steeringMode");
 		this.save();
 	}

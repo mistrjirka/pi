@@ -26,6 +26,19 @@ describe("SettingsManager", () => {
 		}
 	});
 
+	it("always batches steering even with old global and project settings", async () => {
+		const settingsPath = join(agentDir, "settings.json");
+		writeFileSync(settingsPath, JSON.stringify({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" }));
+		writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ queueMode: "one-at-a-time" }));
+		const manager = SettingsManager.create(projectDir, agentDir);
+		expect(manager.getSteeringMode()).toBe("all");
+		expect(manager.getFollowUpMode()).toBe("one-at-a-time");
+		manager.setSteeringMode("one-at-a-time");
+		await manager.flush();
+		expect(manager.getSteeringMode()).toBe("all");
+		expect(JSON.parse(readFileSync(settingsPath, "utf-8")).steeringMode).toBe("all");
+	});
+
 	describe("preserves externally added settings", () => {
 		it("should preserve enabledModels when changing thinking level", async () => {
 			// Create initial settings file
@@ -492,7 +505,10 @@ describe("SettingsManager", () => {
 			await manager.flush();
 
 			expect(SettingsManager.create(projectDir, agentDir).getCacheWarmingMode()).toBe("off");
-			expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toEqual({ cacheWarming: "off" });
+			expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"))).toEqual({
+				cacheWarming: "off",
+				cacheMaintenance: "off",
+			});
 		});
 	});
 

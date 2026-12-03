@@ -132,6 +132,7 @@ export interface AgentOptions {
 		context: PrepareNextTurnContext,
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+	/** @deprecated Steering always batches all pending messages. */
 	steeringMode?: QueueMode;
 	followUpMode?: QueueMode;
 	sessionId?: string;
@@ -171,11 +172,17 @@ class PendingMessageQueue {
 	}
 
 	peek(): AgentMessage[] {
-		if (this.mode === "all") return this.messages.slice();
-		// A completion notification must not postpone explicit user steering by a turn.
-		// Preserve FIFO within each class and keep the remaining messages queued.
-		const first =
-			(this.prioritizeUser && this.messages.find((message) => message.role === "user")) || this.messages[0];
+		if (this.mode === "all") {
+			// Explicit corrections precede completion notifications in the same batch.
+			// Preserve FIFO within each class without dropping or merging message IDs.
+			return this.prioritizeUser
+				? [
+						...this.messages.filter((message) => message.role === "user"),
+						...this.messages.filter((message) => message.role !== "user"),
+					]
+				: this.messages.slice();
+		}
+		const first = this.messages[0];
 		return first ? [first] : [];
 	}
 
@@ -294,11 +301,8 @@ export class Agent {
 		const onQueueRemoved = (messages: readonly AgentMessage[]) => {
 			for (const listener of this.queueRemovalListeners) listener(messages);
 		};
-		this.steeringQueue = new PendingMessageQueue(
-			runtimeOptions.steeringMode ?? "one-at-a-time",
-			onQueueRemoved,
-			true,
-		);
+		// Steering is always batched, including for legacy clients and settings.
+		this.steeringQueue = new PendingMessageQueue("all", onQueueRemoved, true);
 		this.followUpQueue = new PendingMessageQueue(runtimeOptions.followUpMode ?? "one-at-a-time", onQueueRemoved);
 		this.sessionId = runtimeOptions.sessionId;
 		this.thinkingBudgets = runtimeOptions.thinkingBudgets;
@@ -332,13 +336,13 @@ export class Agent {
 		return this._state;
 	}
 
-	/** Controls how queued steering messages are drained. */
-	set steeringMode(mode: QueueMode) {
-		this.steeringQueue.mode = mode;
+	/** Legacy compatibility setter. Steering always delivers all pending messages. */
+	set steeringMode(_mode: QueueMode) {
+		this.steeringQueue.mode = "all";
 	}
 
 	get steeringMode(): QueueMode {
-		return this.steeringQueue.mode;
+		return "all";
 	}
 
 	/** Controls how queued follow-up messages are drained. */

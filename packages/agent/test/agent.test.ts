@@ -822,40 +822,38 @@ describe("Agent", () => {
 	});
 
 	it.each([
-		{ mode: "one-at-a-time" as const, expectedRequests: 2 },
+		{ mode: "one-at-a-time" as const, expectedRequests: 1 },
 		{ mode: "all" as const, expectedRequests: 1 },
-	])("continue() keeps $mode steering semantics for assistant-tail fallback", async ({ mode, expectedRequests }) => {
-		const requests: string[][] = [];
-		const agent = new Agent({
-			steeringMode: mode,
-			streamFn: (_model, context) => {
-				requests.push(
-					context.messages.flatMap((message) =>
-						message.role === "user" && typeof message.content === "string" ? [message.content] : [],
-					),
-				);
-				const stream = createAssistantMessageEventStream();
-				queueMicrotask(() => {
-					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Processed") });
-				});
-				return stream;
-			},
-		});
-		agent.state.messages = [createUserMessage("Initial"), createAssistantMessage("Initial response")];
-		agent.steer(createUserMessage("Steering 1"));
-		agent.steer(createUserMessage("Steering 2"));
+	])(
+		"continue() batches steering for legacy $mode setting with assistant-tail fallback",
+		async ({ mode, expectedRequests }) => {
+			const requests: string[][] = [];
+			const agent = new Agent({
+				steeringMode: mode,
+				streamFn: (_model, context) => {
+					requests.push(
+						context.messages.flatMap((message) =>
+							message.role === "user" && typeof message.content === "string" ? [message.content] : [],
+						),
+					);
+					const stream = createAssistantMessageEventStream();
+					queueMicrotask(() => {
+						stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Processed") });
+					});
+					return stream;
+				},
+			});
+			agent.state.messages = [createUserMessage("Initial"), createAssistantMessage("Initial response")];
+			agent.steer(createUserMessage("Steering 1"));
+			agent.steer(createUserMessage("Steering 2"));
 
-		await expect(agent.continue()).resolves.toBeUndefined();
+			await expect(agent.continue()).resolves.toBeUndefined();
 
-		expect(requests).toHaveLength(expectedRequests);
-		expect(requests[0]).toContain("Steering 1");
-		if (mode === "one-at-a-time") {
-			expect(requests[0]).not.toContain("Steering 2");
-			expect(requests[1]).toContain("Steering 2");
-		} else {
+			expect(requests).toHaveLength(expectedRequests);
+			expect(requests[0]).toContain("Steering 1");
 			expect(requests[0]).toContain("Steering 2");
-		}
-	});
+		},
+	);
 
 	it("keeps legacy prepareNextTurn signal callback behavior", async () => {
 		const schema = obj({});
@@ -1005,9 +1003,9 @@ describe("Agent", () => {
 	});
 
 	it.each([
-		{ mode: "one-at-a-time" as const, expectedRequests: 2 },
+		{ mode: "one-at-a-time" as const, expectedRequests: 1 },
 		{ mode: "all" as const, expectedRequests: 1 },
-	])("polls $mode steering at continuation startup", async ({ mode, expectedRequests }) => {
+	])("batches steering at continuation startup with legacy $mode setting", async ({ mode, expectedRequests }) => {
 		const requests: string[][] = [];
 		const agent = new Agent({
 			initialState: { messages: [createUserMessage("existing")] },
@@ -1032,12 +1030,7 @@ describe("Agent", () => {
 
 		expect(requests).toHaveLength(expectedRequests);
 		expect(requests[0]).toContain("first");
-		if (mode === "one-at-a-time") {
-			expect(requests[0]).not.toContain("second");
-			expect(requests[1]).toContain("second");
-		} else {
-			expect(requests[0]).toContain("second");
-		}
+		expect(requests[0]).toContain("second");
 	});
 
 	it("keeps steering ahead of follow-up from a non-assistant continuation tail", async () => {
@@ -1155,7 +1148,7 @@ describe("Agent", () => {
 		agent.steer(first);
 		agent.steer(laterNotification);
 		agent.steer(second);
-		expect(agent.peekQueuedMessages()).toEqual([first]);
+		expect(agent.peekQueuedMessages()).toEqual([first, second, notification, laterNotification]);
 		expect(agent.peekNextQueuedMessage()).toEqual({ message: first, mode: "steer" });
 		await agent.continue();
 		expect(removed).toEqual([first, second, notification, laterNotification]);
@@ -1175,8 +1168,8 @@ describe("Agent", () => {
 		agent.steer(second);
 		agent.followUp(followUp);
 
-		expect(agent.peekQueuedMessages()).toEqual([first]);
-		expect(agent.peekQueuedMessages()).toEqual([first]);
+		expect(agent.peekQueuedMessages()).toEqual([first, second]);
+		expect(agent.peekQueuedMessages()).toEqual([first, second]);
 		agent.clearSteeringQueue();
 		expect(agent.peekQueuedMessages()).toEqual([followUp]);
 	});

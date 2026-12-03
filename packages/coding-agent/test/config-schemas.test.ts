@@ -224,7 +224,7 @@ describe("generated configuration schemas", () => {
 			};
 		};
 		expect(schema.properties.retry.properties.maxDelayMs.description).toContain("provider.maxRetryDelayMs");
-		expect(schema.properties.queueMode.description).toBe("Legacy setting migrated to steeringMode.");
+		expect(schema.properties.queueMode.description).toBe("Legacy setting migrated to batched steering.");
 	});
 
 	it("accepts custom compatibility settings and rejects malformed known fields", async () => {

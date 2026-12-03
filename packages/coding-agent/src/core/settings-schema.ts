@@ -267,6 +267,8 @@ export const SettingsSchema = Type.Object(
 		),
 		steeringMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
+				description: "Legacy compatibility setting. Steering always delivers all pending messages.",
+				deprecated: true,
 				default: SETTINGS_DEFAULTS.steeringMode,
 			}),
 		),
@@ -482,7 +484,7 @@ export const SettingsSchema = Type.Object(
 		),
 		queueMode: Type.Optional(
 			Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")], {
-				description: "Legacy setting migrated to steeringMode.",
+				description: "Legacy setting migrated to batched steering.",
 				deprecated: true,
 			}),
 		),

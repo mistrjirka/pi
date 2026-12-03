@@ -207,15 +207,14 @@ describe("AgentSession queue characterization", () => {
 		await promptPromise;
 	});
 
-	it("delivers multiple steering messages in order in one-at-a-time mode", async () => {
+	it("batches multiple steering messages by default in arrival order", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
 		harnesses.push(harness);
 
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
-			fauxAssistantMessage("handled steer 1"),
-			fauxAssistantMessage("handled steer 2"),
+			fauxAssistantMessage("handled both corrections"),
 		]);
 
 		await waitForToolStart;
@@ -225,7 +224,7 @@ describe("AgentSession queue characterization", () => {
 		await promptPromise;
 
 		expect(getUserTexts(harness)).toEqual(["start", "steer 1", "steer 2"]);
-		expect(getAssistantTexts(harness)).toEqual(["", "handled steer 1", "handled steer 2"]);
+		expect(getAssistantTexts(harness)).toEqual(["", "handled both corrections"]);
 	});
 
 	it("delivers multiple follow-up messages in order in one-at-a-time mode", async () => {
@@ -255,11 +254,12 @@ describe("AgentSession queue characterization", () => {
 		]);
 	});
 
-	it("delivers all steering messages in one batch in all mode", async () => {
+	it("batches all steering messages and tool results even with the legacy serial mode", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
 		harnesses.push(harness);
-		harness.session.setSteeringMode("all");
+		harness.session.setSteeringMode("one-at-a-time");
+		expect(harness.session.steeringMode).toBe("all");
 		let batchedUserMessages: string[] = [];
 
 		harness.setResponses([
@@ -268,6 +268,12 @@ describe("AgentSession queue characterization", () => {
 				batchedUserMessages = context.messages
 					.filter((message) => message.role === "user")
 					.map((message) => getMessageText(message));
+				const resultIndex = context.messages.findIndex((message) => message.role === "toolResult");
+				const firstSteerIndex = context.messages.findIndex(
+					(message) => message.role === "user" && getMessageText(message) === "steer 1",
+				);
+				expect(resultIndex).toBeGreaterThanOrEqual(0);
+				expect(firstSteerIndex).toBeGreaterThan(resultIndex);
 				return fauxAssistantMessage("batched steer response");
 			},
 		]);

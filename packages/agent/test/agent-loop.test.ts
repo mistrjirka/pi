@@ -1619,8 +1619,8 @@ describe("agentLoop with AgentMessage", () => {
 
 		expect(requestIncludedSteering).toEqual([false, true]);
 		expect(requestPreparations).toBe(2);
-		// Startup, post-turn delivery, then the final natural-stop check.
-		expect(steeringPolls).toBe(3);
+		// Startup, post-turn delivery, preparation boundary, and final natural-stop check.
+		expect(steeringPolls).toBe(4);
 	});
 
 	it("should use prepareNextTurn snapshot before continuing", async () => {
