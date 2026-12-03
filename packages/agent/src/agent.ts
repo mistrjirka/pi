@@ -350,7 +350,7 @@ export class Agent {
 		return this.followUpQueue.mode;
 	}
 
-	/** Queue a message. User input interrupts generation without cancelling running tools. */
+	/** Queue a message. User input queues for the next provider boundary without cancelling running tools. */
 	steer(message: AgentMessage): void {
 		this.steeringQueue.enqueue(message);
 		if (message.role === "user") this.notifyUserSteering();

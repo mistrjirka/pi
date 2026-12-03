@@ -60,7 +60,7 @@ function completed(message = answer()) {
 }
 
 describe("immediate user steering", () => {
-	it("replaces a held response in one run and ignores late or partial tool calls", async () => {
+	it("keeps an active response alive and skips new effects before delivering steering", async () => {
 		const started = deferred();
 		const oldStream = createAssistantMessageEventStream();
 		const partial = answer([
@@ -99,10 +99,14 @@ describe("immediate user steering", () => {
 		await started.promise;
 		const runSignal = agent.signal;
 		agent.steer(user("correction"));
+		await Promise.resolve();
+		expect(calls).toBe(1);
+		expect(firstSignal?.aborted).toBe(false);
+		oldStream.push({ type: "done", reason: "toolUse", message: partial });
 		await running;
 
 		expect(calls).toBe(2);
-		expect(firstSignal?.aborted).toBe(true);
+		expect(firstSignal?.aborted).toBe(false);
 		expect(runSignal?.aborted).toBe(false);
 		expect(toolRuns).toBe(0);
 		expect(agent.state.errorMessage).toBeUndefined();
@@ -111,15 +115,13 @@ describe("immediate user steering", () => {
 		expect(
 			agent.state.messages.filter((message) => message.role === "user" && message.content === "correction"),
 		).toHaveLength(1);
-		const interrupted = agent.state.messages.find((message) => message.role === "assistant");
-		expect(interrupted?.content).toEqual([{ type: "text", text: "old draft" }]);
-		expect(interrupted?.role === "assistant" && interrupted.stopReason).toBe("aborted");
-		const beforeLateEvents = events.length;
-		partial.content.push({ type: "text", text: "late mutation" });
-		oldStream.push({ type: "done", reason: "toolUse", message: partial });
-		await Promise.resolve();
-		expect(events).toHaveLength(beforeLateEvents);
-		expect(interrupted?.content).toEqual([{ type: "text", text: "old draft" }]);
+		const finished = agent.state.messages.find((message) => message.role === "assistant");
+		expect(finished?.role === "assistant" && finished.stopReason).toBe("toolUse");
+		const skipped = agent.state.messages.find((message) => message.role === "toolResult");
+		expect(skipped?.role === "toolResult" && skipped.isError).toBe(true);
+		expect(agent.state.messages.findIndex((message) => message === skipped)).toBeLessThan(
+			agent.state.messages.findIndex((message) => message.role === "user" && message.content === "correction"),
+		);
 	});
 
 	it("does not interrupt for background notifications or explicit follow-ups", async () => {
@@ -301,19 +303,22 @@ describe("immediate user steering", () => {
 
 	it("delivers repeated corrections exactly once and retains queue order", async () => {
 		const started = deferred();
+		const first = createAssistantMessageEventStream();
 		let calls = 0;
 		const agent = new Agent({
 			initialState: { model },
 			streamFn: () => {
 				if (++calls > 1) return completed();
 				started.resolve();
-				return createAssistantMessageEventStream();
+				return first;
 			},
 		});
 		const running = agent.prompt("original");
 		await started.promise;
 		agent.steer(user("first correction"));
 		agent.steer(user("second correction"));
+		expect(calls).toBe(1);
+		first.push({ type: "done", reason: "stop", message: answer() });
 		await running;
 		expect(calls).toBe(3);
 		expect(agent.state.messages.flatMap((message) => (message.role === "user" ? [message.content] : []))).toEqual([
@@ -327,10 +332,15 @@ describe("immediate user steering", () => {
 	it("keeps explicit cancellation separate from steering", async () => {
 		const started = deferred();
 		let calls = 0;
-		const streamFn: StreamFn = () => {
+		const streamFn: StreamFn = (_model, _context, options) => {
 			calls++;
+			const stream = createAssistantMessageEventStream();
+			options?.signal?.addEventListener("abort", () => {
+				const error = { ...answer([]), stopReason: "aborted" as const, errorMessage: "Operation aborted" };
+				stream.push({ type: "error", reason: "aborted", error });
+			}, { once: true });
 			started.resolve();
-			return createAssistantMessageEventStream();
+			return stream;
 		};
 		const agent = new Agent({ initialState: { model }, streamFn });
 		const running = agent.prompt("original");
