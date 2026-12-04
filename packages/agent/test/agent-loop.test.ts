@@ -860,7 +860,10 @@ describe("agentLoop with AgentMessage", () => {
 			// Check if interrupt message is in context on second call
 			if (callIndex === 1) {
 				sawInterruptInContext = ctx.messages.some(
-					(m) => m.role === "user" && typeof m.content === "string" && m.content === "interrupt",
+					(m) =>
+						m.role === "toolResult" &&
+						m.toolCallId === "tool-2" &&
+						m.content.some((part) => part.type === "text" && part.text === "interrupt"),
 				);
 			}
 
@@ -1732,7 +1735,14 @@ describe("agentLoop with AgentMessage", () => {
 			undefined,
 			(_model, context) => {
 				providerCalls++;
-				if (providerCalls === 2) secondRequestIncludedSteering = context.messages.includes(lateSteering);
+				if (providerCalls === 2) {
+					secondRequestIncludedSteering = context.messages.some(
+						(message) =>
+							message.role === "toolResult" &&
+							message.toolCallId === "tool-1" &&
+							message.content.some((part) => part.type === "text" && part.text === "late steering"),
+					);
+				}
 				const response = createAssistantMessageEventStream();
 				queueMicrotask(() => {
 					const message =

@@ -285,7 +285,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 *
 	 * Called after the current assistant turn finishes executing its tool calls, unless `finishTurn` ends the run.
 	 * If messages are returned, they are added to the context before the next LLM call.
-	 * With immediate user steering, calls that have not started are skipped with explicit results.
+	 * Steering never interrupts generation or tool calls. User steering is attached to the last tool result in the provider transcript.
 	 *
 	 * Use this for "steering" the agent while it's working.
 	 *
@@ -293,9 +293,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	getSteeringMessages?: () => Promise<AgentMessage[]>;
 
-	/** Signal for user input accepted since the last queue drain. Never cancels running tools. */
-	getUserSteeringSignal?: () => AbortSignal;
-	/** Pending explicit user steering. Used to skip tool calls that have not started. */
+	/** Pending explicit user steering. Used to include input accepted during request preparation. */
 	hasPendingUserSteering?: () => boolean;
 
 	/**

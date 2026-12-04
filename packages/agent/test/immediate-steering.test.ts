@@ -6,7 +6,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
-import { Agent, type AgentEvent, type AgentTool, type StreamFn } from "../src/index.ts";
+import { Agent, type AgentEvent, type AgentTool, projectSteeringMessages, type StreamFn } from "../src/index.ts";
 
 const model: Model<"openai-responses"> = {
 	id: "test",
@@ -60,12 +60,12 @@ function completed(message = answer()) {
 }
 
 describe("immediate user steering", () => {
-	it("keeps an active response alive and skips new effects before delivering steering", async () => {
+	it("keeps an active response and all its effects alive before delivering steering", async () => {
 		const started = deferred();
 		const oldStream = createAssistantMessageEventStream();
 		const partial = answer([
 			{ type: "text", text: "old draft" },
-			{ type: "toolCall", id: "incomplete", name: "write", arguments: { path: "wrong" } },
+			{ type: "toolCall", id: "incomplete", name: "write", arguments: {} },
 		]);
 		let calls = 0;
 		let toolRuns = 0;
@@ -108,7 +108,7 @@ describe("immediate user steering", () => {
 		expect(calls).toBe(2);
 		expect(firstSignal?.aborted).toBe(false);
 		expect(runSignal?.aborted).toBe(false);
-		expect(toolRuns).toBe(0);
+		expect(toolRuns).toBe(1);
 		expect(agent.state.errorMessage).toBeUndefined();
 		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(1);
 		expect(events.filter((event) => event.type === "agent_end")).toHaveLength(1);
@@ -117,11 +117,73 @@ describe("immediate user steering", () => {
 		).toHaveLength(1);
 		const finished = agent.state.messages.find((message) => message.role === "assistant");
 		expect(finished?.role === "assistant" && finished.stopReason).toBe("toolUse");
-		const skipped = agent.state.messages.find((message) => message.role === "toolResult");
-		expect(skipped?.role === "toolResult" && skipped.isError).toBe(true);
-		expect(agent.state.messages.findIndex((message) => message === skipped)).toBeLessThan(
+		const result = agent.state.messages.find((message) => message.role === "toolResult");
+		expect(result?.role === "toolResult" && result.isError).toBe(false);
+		expect(agent.state.messages.findIndex((message) => message === result)).toBeLessThan(
 			agent.state.messages.findIndex((message) => message.role === "user" && message.content === "correction"),
 		);
+	});
+
+	it("projects all steering into one final tool result without changing saved messages", async () => {
+		const release = deferred();
+		const started = deferred();
+		const requests: Parameters<StreamFn>[1][] = [];
+		const tool: AgentTool = {
+			name: "step",
+			label: "Step",
+			description: "",
+			parameters: obj({}),
+			execute: async (id) => {
+				if (id === "one") {
+					started.resolve();
+					await release.promise;
+				}
+				return { content: [{ type: "text", text: "original " + id }], details: {} };
+			},
+		};
+		const agent = new Agent({
+			initialState: { model, tools: [tool] },
+			toolExecution: "sequential",
+			streamFn: (_model, context) => {
+				requests.push(structuredClone(context));
+				return completed(
+					requests.length === 1
+						? answer([
+								{ type: "toolCall", id: "one", name: "step", arguments: {} },
+								{ type: "toolCall", id: "two", name: "step", arguments: {} },
+							])
+						: answer(),
+				);
+			},
+		});
+		const running = agent.prompt("original");
+		await started.promise;
+		agent.steer(user("first correction"));
+		agent.steer(user("second correction"));
+		release.resolve();
+		await running;
+		expect(requests).toHaveLength(2);
+		const sent = requests[1].messages.filter((message) => message.role === "toolResult");
+		expect(sent.map((result) => result.toolCallId)).toEqual(["one", "two"]);
+		expect(sent[0].content).toEqual([{ type: "text", text: "original one" }]);
+		const attached = sent[1].content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+		expect(attached).toContain("original two");
+		expect(attached.indexOf("first correction")).toBeLessThan(attached.indexOf("second correction"));
+		expect(attached.match(/first correction/g)).toHaveLength(1);
+		expect(requests[1].messages.filter((message) => message.role === "user")).toHaveLength(1);
+		const history = structuredClone(agent.state.messages);
+		expect(history.filter((message) => message.role === "toolResult").map((message) => message.content)).toEqual([
+			[{ type: "text", text: "original one" }],
+			[{ type: "text", text: "original two" }],
+		]);
+		expect(history.filter((message) => message.role === "user")).toHaveLength(3);
+		const replay = projectSteeringMessages(JSON.parse(JSON.stringify(history)));
+		expect(replay.filter((message) => message.role === "toolResult")).toEqual(sent);
+		expect(projectSteeringMessages(replay)).toEqual(replay);
+		const retained = projectSteeringMessages(
+			JSON.parse(JSON.stringify(history.filter((message) => message.role !== "toolResult"))),
+		);
+		expect(retained.filter((message) => message.role === "user")).toHaveLength(3);
 	});
 
 	it("does not interrupt for background notifications or explicit follow-ups", async () => {
@@ -156,7 +218,7 @@ describe("immediate user steering", () => {
 		expect(calls).toBe(3);
 	});
 
-	it("finishes an already-running effect once and skips later sequential calls", async () => {
+	it("finishes all sequential calls exactly once, attaching corrections to the last result", async () => {
 		const started = deferred();
 		const release = deferred();
 		let firstRuns = 0;
@@ -213,16 +275,16 @@ describe("immediate user steering", () => {
 		await running;
 		expect(previousRequestWasAborted).toBe(false);
 		expect(firstRuns).toBe(1);
-		expect(laterRuns).toBe(0);
+		expect(laterRuns).toBe(1);
 		expect(requests).toBe(2);
 		const results = agent.state.messages.filter((message) => message.role === "toolResult");
 		expect(results.map((message) => message.toolCallId)).toEqual(["first-id", "later-id"]);
 		expect(results[0]?.isError).toBe(false);
-		expect(results[1]?.isError).toBe(true);
-		expect(results[1]?.content).toEqual([{ type: "text", text: expect.stringContaining("Not executed") }]);
+		expect(results[1]?.isError).toBe(false);
+		expect(results[1]?.content).toEqual([]);
 	});
 
-	it("does not launch parallel effects after input arrives during preflight", async () => {
+	it("does not skip parallel effects when input arrives during preflight", async () => {
 		const preparing = deferred();
 		const release = deferred();
 		let effectRuns = 0;
@@ -261,7 +323,7 @@ describe("immediate user steering", () => {
 		agent.steer(user("changed"));
 		release.resolve();
 		await running;
-		expect(effectRuns).toBe(0);
+		expect(effectRuns).toBe(2);
 		expect(agent.state.messages.filter((message) => message.role === "toolResult")).toHaveLength(2);
 	});
 
@@ -428,7 +490,7 @@ describe("immediate user steering", () => {
 		).toHaveLength(1);
 	});
 
-	it("abandons stale asynchronous authentication without ever submitting its request", async () => {
+	it("finishes authentication without cancellation and includes queued input before submission", async () => {
 		const resolving = deferred();
 		const release = deferred();
 		let resolutions = 0;
@@ -450,11 +512,13 @@ describe("immediate user steering", () => {
 		const running = agent.prompt("original");
 		await resolving.promise;
 		agent.steer(user("correction"));
+		await Promise.resolve();
+		expect(requests).toBe(0);
+		release.resolve();
 		await running;
 		expect(requests).toBe(1);
-		release.resolve();
-		await Promise.resolve();
-		expect(requests).toBe(1);
+		expect(resolutions).toBe(1);
+		expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(2);
 	});
 	it("retains input accepted synchronously by a queue-removal listener", async () => {
 		const first = user("first correction");

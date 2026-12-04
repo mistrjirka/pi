@@ -241,7 +241,6 @@ export class Agent {
 	private readonly followUpQueue: PendingMessageQueue;
 	private readonly queueRemovalListeners = new Set<(messages: readonly AgentMessage[]) => void>();
 	private readonly userSteeringListeners = new Set<() => void>();
-	private userSteeringController = new AbortController();
 
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
@@ -377,13 +376,10 @@ export class Agent {
 	}
 
 	private notifyUserSteering(): void {
-		this.userSteeringController.abort();
 		for (const listener of this.userSteeringListeners) listener();
 	}
 
 	private drainSteering(): AgentMessage[] {
-		// Reset before removal listeners: one may accept new input while the selected messages leave.
-		this.userSteeringController = new AbortController();
 		return this.steeringQueue.drain();
 	}
 
@@ -420,7 +416,6 @@ export class Agent {
 
 	/** Remove all queued steering messages. */
 	clearSteeringQueue(): void {
-		this.userSteeringController = new AbortController();
 		this.steeringQueue.clear();
 	}
 
@@ -624,7 +619,6 @@ export class Agent {
 				return this.drainSteering();
 			},
 			getFollowUpMessages: async () => this.followUpQueue.drain(),
-			getUserSteeringSignal: () => this.userSteeringController.signal,
 			hasPendingUserSteering: () => this.hasPendingUserSteering(),
 		};
 	}
