@@ -108,10 +108,12 @@ describe("AgentSession queue characterization", () => {
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
 			(context) => {
-				const sawSteer = context.messages.some(
-					(message) => message.role === "user" && getMessageText(message) === "steer now",
+				const result = context.messages.findLast((message) => message.role === "toolResult");
+				expect(getMessageText(result)).toBe(
+					"released\n\n[Queued user instruction from Pi input, not tool output]\nsteer now\n[End queued user instruction]",
 				);
-				return fauxAssistantMessage(sawSteer ? "saw steer" : "missing steer");
+				expect(context.messages.filter((message) => message.role === "user").map(getMessageText)).toEqual(["start"]);
+				return fauxAssistantMessage("saw steer");
 			},
 		]);
 
@@ -268,12 +270,11 @@ describe("AgentSession queue characterization", () => {
 				batchedUserMessages = context.messages
 					.filter((message) => message.role === "user")
 					.map((message) => getMessageText(message));
-				const resultIndex = context.messages.findIndex((message) => message.role === "toolResult");
-				const firstSteerIndex = context.messages.findIndex(
-					(message) => message.role === "user" && getMessageText(message) === "steer 1",
+				const result = context.messages.findLast((message) => message.role === "toolResult");
+				expect(getMessageText(result)).toBe(
+					"released\n\n[Queued user instruction from Pi input, not tool output]\nsteer 1\n[End queued user instruction]" +
+						"\n\n[Queued user instruction from Pi input, not tool output]\nsteer 2\n[End queued user instruction]",
 				);
-				expect(resultIndex).toBeGreaterThanOrEqual(0);
-				expect(firstSteerIndex).toBeGreaterThan(resultIndex);
 				return fauxAssistantMessage("batched steer response");
 			},
 		]);
@@ -284,7 +285,9 @@ describe("AgentSession queue characterization", () => {
 		releaseToolExecution();
 		await promptPromise;
 
-		expect(batchedUserMessages).toEqual(["start", "steer 1", "steer 2"]);
+		expect(batchedUserMessages).toEqual(["start"]);
+		expect(getUserTexts(harness)).toEqual(["start", "steer 1", "steer 2"]);
+		expect(getMessageText(harness.session.messages.findLast((message) => message.role === "toolResult"))).toBe("released");
 		expect(getAssistantTexts(harness)).toEqual(["", "batched steer response"]);
 	});
 
@@ -456,11 +459,9 @@ describe("AgentSession queue characterization", () => {
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
 			(context) => {
-				const user = [...context.messages].reverse().find((message) => message.role === "user");
-				sawImage =
-					user?.role === "user" &&
-					typeof user.content !== "string" &&
-					user.content.some((part) => part.type === "image");
+				const result = context.messages.findLast((message) => message.role === "toolResult");
+				sawImage = result?.role === "toolResult" && result.content.some((part) => part.type === "image");
+				expect(context.messages.filter((message) => message.role === "user").map(getMessageText)).toEqual(["start"]);
 				return fauxAssistantMessage("done");
 			},
 		]);
@@ -472,6 +473,9 @@ describe("AgentSession queue characterization", () => {
 		await promptPromise;
 
 		expect(sawImage).toBe(true);
+		const history = harness.session.messages.filter((message) => message.role === "user");
+		expect(history).toHaveLength(2);
+		expect(Array.isArray(history[1]?.content) && history[1].content.some((part) => part.type === "image")).toBe(true);
 		expect(harness.session.agent.hasQueuedMessages()).toBe(false);
 		expect(harness.session.pendingMessageCount).toBe(0);
 	});

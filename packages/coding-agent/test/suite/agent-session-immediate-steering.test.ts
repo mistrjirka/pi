@@ -54,6 +54,11 @@ describe("accepted user steering notifications", () => {
 			expect(context.hasPendingUserSteering?.()).toBe(false);
 			expect(harness.eventsOfType("agent_end")).toHaveLength(0);
 			await harness.session.steer("rewrite", undefined, { source: "rpc" });
+			// Steering must not interrupt the gated active provider request.
+			expect(pendingAtNotification).toEqual([true]);
+			expect(context.hasPendingUserSteering?.()).toBe(true);
+			expect(harness.eventsOfType("agent_end")).toHaveLength(0);
+			release.release();
 			await running;
 			expect(pendingAtNotification).toEqual([true]);
 			expect(getUserTexts(harness)).toEqual(["start", "accepted correction", "later"]);
