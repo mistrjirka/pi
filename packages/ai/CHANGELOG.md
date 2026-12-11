@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Added GPT-6.3 Astra support for OpenAI and Codex, with upstream pricing and reasoning settings.
+
 ## [1.9.1] - 2026-12-10
 
 ## [1.9.0] - 2026-12-09
