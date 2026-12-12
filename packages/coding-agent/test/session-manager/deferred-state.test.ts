@@ -66,6 +66,28 @@ describe("large session tool-state loading", () => {
 		expect(details.state).toBe(state);
 		expect(JSON.parse(JSON.stringify(entries[1])).message.details.state).toBe(state);
 	});
+	it("offloads medium code snapshots while leaving tiny state inline", () => {
+		const folder = mkdtempSync(join(tmpdir(), "pi-medium-code-state-"));
+		tempFolders.push(folder);
+		const session = SessionManager.create(folder, folder);
+		session.appendMessage({ role: "user", content: "start", timestamp: 1 });
+		const state = "a".repeat(18 * 1024) + " unicode 🎓 \"quoted\"";
+		const message = {
+			role: "toolResult" as const, toolCallId: "medium", toolName: "code",
+			content: [{ type: "text" as const, text: "done" }], isError: false,
+			timestamp: 2, details: { state, status: "ok" },
+		};
+		session.appendMessage(message);
+		expect(deferredStateForDetails(message.details)).toBeDefined();
+		expect(message.details.state).toBe(state);
+		const tiny = { ...message, toolCallId: "tiny", details: { state: "tiny", status: "ok" } };
+		session.appendMessage(tiny);
+		expect(deferredStateForDetails(tiny.details)).toBeUndefined();
+		const reopened = SessionManager.open(session.getSessionFile()!);
+		expect(stateAndDetails(reopened.getEntries()[1]!).state).toBe(state);
+		expect(deferredStateForDetails(stateAndDetails(reopened.getEntries()[1]!))).toBeDefined();
+		expect(stateAndDetails(reopened.getEntries()[2]!).state).toBe("tiny");
+	});
 	it("handles invalid bytes before a large valid record without shifting offsets", () => {
 		const { file, state } = fixture(3, true);
 		const entries = loadEntriesFromFile(file);

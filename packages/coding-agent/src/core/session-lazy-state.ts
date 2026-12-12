@@ -4,7 +4,7 @@
  */
 import { closeSync, openSync, readSync } from "node:fs";
 
-const MIN_DEFERRED_STATE_BYTES = 256 * 1024;
+const MIN_DEFERRED_STATE_BYTES = 16 * 1024;
 export interface DeferredState {
 	path: string;
 	offset: number;
