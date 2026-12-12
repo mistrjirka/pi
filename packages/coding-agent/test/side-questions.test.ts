@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
-import type { ExtensionFactory } from "../src/core/extensions/types.ts";
+import type { ExtensionFactory, ProviderHookOptions } from "../src/core/extensions/types.ts";
 import { ModelConfig } from "../src/core/model-config.ts";
 import { ModelRegistry } from "../src/core/model-registry.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -385,6 +385,220 @@ describe("side-question snapshots", () => {
 			expect(hooks).toBe(hooksAfter);
 		},
 	);
+
+	it("allows observers and unrelated transforms without replaying them for side questions", async () => {
+		let payloadObservations = 0;
+		let headerObservations = 0;
+		let cursorTransforms = 0;
+		const f = await fixture({
+			extensions: [
+				(pi) => {
+					pi.on(
+						"before_provider_request",
+						() => {
+							payloadObservations++;
+						},
+						{ kind: "observer" },
+					);
+					pi.on(
+						"before_provider_headers",
+						() => {
+							headerObservations++;
+						},
+						{ kind: "observer" },
+					);
+					pi.on(
+						"before_provider_request",
+						(event) => {
+							cursorTransforms++;
+							return event.payload;
+						},
+						{ kind: "transform", providers: ["cursor"] },
+					);
+					pi.on(
+						"before_provider_headers",
+						(event) => {
+							cursorTransforms++;
+							event.headers["x-cursor-session"] = "cursor";
+						},
+						{ kind: "transform", providers: ["cursor"] },
+					);
+				},
+			],
+		});
+		const initialEntries = structuredClone(f.sessionManager.getEntries());
+		const cold = await f.snapshot();
+		expect(cold.source).toBe("current-session");
+		expect(f.sessionManager.getEntries()).toEqual(initialEntries);
+		expect(payloadObservations).toBe(0);
+		expect(headerObservations).toBe(0);
+		expect(cursorTransforms).toBe(0);
+		expect(f.session.compactionMethods.find((method) => method.id === "cache-aware")?.available).toBe(true);
+		f.faux.setResponses([
+			async (_context, options, _state, model) => {
+				// The faux adapter exposes callbacks but does not build a wire payload itself.
+				await options?.onPayload?.({ input: "Main question" }, model);
+				return fauxAssistantMessage("Main answer");
+			},
+		]);
+		await f.session.prompt("Main question");
+		expect(payloadObservations).toBe(1);
+		expect(headerObservations).toBe(1);
+		expect(cursorTransforms).toBe(0);
+
+		const entries = structuredClone(f.sessionManager.getEntries());
+		const snapshot = await f.snapshot();
+		expect(snapshot.options).not.toHaveProperty("onPayload");
+		expect(snapshot.options).not.toHaveProperty("transformHeaders");
+		f.faux.setResponses([fauxAssistantMessage("Aside answer")]);
+		const answer = await f.runtime
+			.streamSideQuestion(
+				snapshot.model,
+				{
+					messages: [...snapshot.context.messages, { role: "user", content: "Side question", timestamp: 1 }],
+				},
+				snapshot.options,
+			)
+			.result();
+		expect(answer.stopReason).toBe("stop");
+		expect(payloadObservations).toBe(1);
+		expect(headerObservations).toBe(1);
+		expect(cursorTransforms).toBe(0);
+		expect(f.sessionManager.getEntries()).toEqual(entries);
+	});
+
+	it.each(["before_provider_request", "before_provider_headers"] as const)(
+		"keeps matching %s transforms active and blocks side questions",
+		async (event) => {
+			let transformations = 0;
+			const f = await fixture({
+				extensions: [
+					(pi) => {
+						if (event === "before_provider_request") {
+							pi.on(
+								event,
+								() => {
+									transformations++;
+									return { filtered: true };
+								},
+								{ kind: "transform", providers: ["faux"] },
+							);
+						} else {
+							pi.on(
+								event,
+								(request) => {
+									transformations++;
+									request.headers["x-filtered"] = "true";
+								},
+								{ kind: "transform", providers: ["faux"] },
+							);
+						}
+					},
+				],
+			});
+			await expect(f.snapshot()).rejects.toThrow("custom provider payload or header hooks");
+			expect(transformations).toBe(0);
+			expect(f.session.compactionMethods.find((method) => method.id === "cache-aware")?.available).toBe(false);
+			f.faux.setResponses([
+				async (_context, options, _state, model) => {
+					const payload = await options?.onPayload?.({ raw: true }, model);
+					if (event === "before_provider_request") expect(payload).toEqual({ filtered: true });
+					else expect(options?.headers?.["x-filtered"]).toBe("true");
+					return fauxAssistantMessage("Main answer");
+				},
+			]);
+			await f.session.prompt("Main question");
+			expect(transformations).toBe(1);
+			await expect(f.snapshot()).rejects.toThrow("custom provider payload or header hooks");
+		},
+	);
+
+	it.each([
+		null,
+		{ kind: "invalid" },
+		{ kind: "transform" },
+		{ kind: "transform", providers: [] },
+		{ kind: "transform", providers: new Array<string>(1) },
+		{ kind: "transform", providers: [42] },
+		{ kind: "transform", providers: [" "] },
+		{ kind: "observer", providers: ["faux"] },
+	])("rejects malformed JavaScript hook metadata: %j", async (options) => {
+		await expect(
+			createTestExtensionsResult([
+				(pi) => {
+					// Simulate a JavaScript extension crossing the registration boundary.
+					pi.on("before_provider_request", () => {}, options as ProviderHookOptions);
+				},
+			]),
+		).rejects.toThrow(/Provider hook|Observer hooks|Transform hooks/);
+	});
+
+	it("copies hook scope at registration rather than retaining mutable caller options", async () => {
+		const providers = ["faux"];
+		const options: ProviderHookOptions = { kind: "transform", providers };
+		const f = await fixture({
+			extensions: [
+				(pi) => {
+					pi.on("before_provider_request", () => {}, options);
+				},
+			],
+		});
+		providers[0] = "cursor";
+		Object.assign(options, { kind: "observer" });
+		await expect(f.snapshot()).rejects.toThrow("custom provider payload or header hooks");
+	});
+
+	it("keeps duplicate registrations' metadata and unsubscription independent", async () => {
+		let unsubscribeTransform = () => {};
+		let unsubscribeObserver = () => {};
+		const f = await fixture({
+			extensions: [
+				(pi) => {
+					const shared = () => {};
+					unsubscribeObserver = pi.on("before_provider_request", shared, { kind: "observer" });
+					unsubscribeTransform = pi.on("before_provider_request", shared);
+				},
+			],
+		});
+		await expect(f.snapshot()).rejects.toThrow("custom provider payload or header hooks");
+		unsubscribeTransform();
+		await expect(f.snapshot()).resolves.toMatchObject({ source: "current-session" });
+		unsubscribeObserver();
+		await expect(f.snapshot()).resolves.toMatchObject({ source: "current-session" });
+	});
+
+	it("keeps cache-aware compaction available without replaying observers", async () => {
+		vi.useFakeTimers();
+		let observations = 0;
+		const f = await fixture({
+			maintenance: true,
+			extensions: [
+				(pi) => {
+					pi.on(
+						"before_provider_headers",
+						() => {
+							observations++;
+						},
+						{ kind: "observer" },
+					);
+					pi.on(
+						"before_provider_request",
+						() => {
+							throw new Error("Unrelated Cursor hook must not run");
+						},
+						{ kind: "transform", providers: ["cursor"] },
+					);
+				},
+			],
+		});
+		f.faux.setResponses([fauxAssistantMessage("Main answer"), fauxAssistantMessage("Expiry checkpoint")]);
+		await f.session.prompt("Continue");
+		expect(observations).toBe(1);
+		expect(f.session.cacheMaintenanceStatus).toMatchObject({ state: "scheduled", action: "compact" });
+		await vi.advanceTimersByTimeAsync(270_000);
+		expect(f.sessionManager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+		expect(observations).toBe(1);
+	});
 
 	it("rejects unsafe provider hooks for generic replay and honors pre-cancelled requests", async () => {
 		const f = await fixture({

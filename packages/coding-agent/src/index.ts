@@ -146,6 +146,7 @@ export type {
 	ProjectTrustEventResult,
 	ProjectTrustHandler,
 	ProviderConfig,
+	ProviderHookOptions,
 	ProviderModelConfig,
 	ProviderStreamEvent,
 	ReadToolCallEvent,

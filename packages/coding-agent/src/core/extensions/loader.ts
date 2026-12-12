@@ -40,6 +40,7 @@ import type {
 	MessageRenderer,
 	PendingNamespace,
 	ProviderConfig,
+	ProviderHookOptions,
 	RegisteredCommand,
 	ToolDefinition,
 	ToolNamespace,
@@ -290,9 +291,43 @@ function createExtensionAPI(
 
 	const api = {
 		// Registration methods - write to extension
-		on(event: string, handler: HandlerFn): () => void {
+		on(event: string, handler: HandlerFn, options?: unknown): () => void {
 			assertActive();
-			const registeredHandler: HandlerFn = (...args) => handler(...args);
+			let providerHookOptions: ProviderHookOptions | undefined;
+			// Metadata comes from extension code, including untyped JavaScript.
+			if (options !== undefined) {
+				if (event !== "before_provider_request" && event !== "before_provider_headers") {
+					throw new Error("Provider hook options are only supported for request and header hooks.");
+				}
+				if (typeof options !== "object" || options === null || Array.isArray(options)) {
+					throw new Error("Provider hook options must be an observer or transform declaration.");
+				}
+				const declaration = options as Record<string, unknown>;
+				switch (declaration.kind) {
+					case "observer":
+						if (declaration.providers !== undefined) {
+							throw new Error("Observer hooks cannot declare provider transformations.");
+						}
+						providerHookOptions = { kind: "observer" };
+						break;
+					case "transform": {
+						const providers = Array.isArray(declaration.providers) ? [...declaration.providers] : undefined;
+						if (
+							!providers?.length ||
+							providers.some((provider) => typeof provider !== "string" || provider.trim().length === 0)
+						) {
+							throw new Error("Transform hooks must declare a non-empty list of provider IDs.");
+						}
+						providerHookOptions = { kind: "transform", providers };
+						break;
+					}
+					default:
+						throw new Error('Provider hook kind must be "observer" or "transform".');
+				}
+			}
+			const registeredHandler = Object.assign((...args: unknown[]) => handler(...args), {
+				providerHookOptions,
+			});
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			extension.handlers.set(event, list);

@@ -70,8 +70,8 @@ import type { CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { NestedCallSummary } from "../nested-tool-calls.ts";
-import type { ProviderUsageRequest, ProviderUsageSnapshot } from "../provider-usage.ts";
 import type { ProviderModelConfig } from "../provider-composer.ts";
+import type { ProviderUsageRequest, ProviderUsageSnapshot } from "../provider-usage.ts";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
@@ -972,6 +972,14 @@ export interface ContextWithSystemEvent {
 	messages: AgentMessage[];
 }
 
+/**
+ * Declares whether a request/header hook changes the wire request.
+ * Observers must not change or replace payloads/headers; isolated requests never replay them.
+ * Scoped transforms run only for the selected providers (ctx.model.provider).
+ * Omitted metadata retains the default: a transform that applies to every provider.
+ */
+export type ProviderHookOptions = { kind: "observer" } | { kind: "transform"; providers: readonly ProviderId[] };
+
 /** Fired before a provider request is sent. Can replace the payload. */
 export interface BeforeProviderRequestEvent {
 	type: "before_provider_request";
@@ -1753,8 +1761,13 @@ export interface ExtensionAPI {
 	on(
 		event: "before_provider_request",
 		handler: ExtensionHandler<BeforeProviderRequestEvent, BeforeProviderRequestEventResult>,
+		options?: ProviderHookOptions,
 	): () => void;
-	on(event: "before_provider_headers", handler: ExtensionHandler<BeforeProviderHeadersEvent>): () => void;
+	on(
+		event: "before_provider_headers",
+		handler: ExtensionHandler<BeforeProviderHeadersEvent>,
+		options?: ProviderHookOptions,
+	): () => void;
 	on(event: "after_provider_response", handler: ExtensionHandler<AfterProviderResponseEvent>): () => void;
 	on(event: "provider_stream_event", handler: ExtensionHandler<ProviderStreamEvent>): () => void;
 	on(
@@ -2198,7 +2211,9 @@ export interface ExtensionShortcut {
 	extensionPath: string;
 }
 
-type HandlerFn = (...args: unknown[]) => Promise<unknown>;
+type HandlerFn = ((...args: unknown[]) => Promise<unknown>) & {
+	providerHookOptions?: ProviderHookOptions;
+};
 
 export type SendMessageHandler = <T = unknown>(
 	message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,

@@ -72,6 +72,7 @@ import type {
 	ProjectTrustEvent,
 	ProjectTrustEventResult,
 	ProviderConfig,
+	ProviderHookOptions,
 	ProviderUsageEvent,
 	RegisteredCommand,
 	RegisteredTool,
@@ -280,6 +281,10 @@ export async function emitSessionShutdownEvent(
 
 function snapshotEventHandlers(extensions: Extension[], event: ExtensionEvent["type"]) {
 	return extensions.map((ext) => ({ ext, handlers: ext.handlers.get(event)?.slice() ?? [] }));
+}
+
+function providerHookApplies(options: ProviderHookOptions | undefined, provider: string | undefined): boolean {
+	return options?.kind !== "transform" || (provider !== undefined && options.providers.includes(provider));
 }
 
 function sameMessages(left: AgentMessage[], right: AgentMessage[]): boolean {
@@ -799,6 +804,20 @@ export class ExtensionRunner {
 			const handlers = ext.handlers.get(eventType);
 			if (handlers && handlers.length > 0) {
 				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether an isolated request would omit an applicable payload or header transform. */
+	hasProviderTransformHooks(): boolean {
+		const provider = this.getModel()?.provider;
+		for (const ext of this.extensions) {
+			for (const event of ["before_provider_request", "before_provider_headers"]) {
+				for (const handler of ext.handlers.get(event) ?? []) {
+					const options = handler.providerHookOptions;
+					if (options?.kind !== "observer" && providerHookApplies(options, provider)) return true;
+				}
 			}
 		}
 		return false;
@@ -1458,6 +1477,7 @@ export class ExtensionRunner {
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_request")) {
 			for (const handler of handlers) {
+				if (!providerHookApplies(handler.providerHookOptions, ctx.model?.provider)) continue;
 				try {
 					const event: BeforeProviderRequestEvent = {
 						type: "before_provider_request",
@@ -1488,6 +1508,7 @@ export class ExtensionRunner {
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_headers")) {
 			for (const handler of handlers) {
+				if (!providerHookApplies(handler.providerHookOptions, ctx.model?.provider)) continue;
 				try {
 					// Handlers mutate `headers` in place; the return value is ignored.
 					const event: BeforeProviderHeadersEvent = {
