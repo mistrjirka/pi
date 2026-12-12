@@ -510,6 +510,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					sessionName: session.sessionName,
 					autoCompactionEnabled: session.autoCompactionEnabled,
 					compactionMethod: session.compactionMethod,
+					cacheAwareTargetTokens: session.cacheAwareTargetTokens,
 					cacheMaintenance: session.cacheMaintenance,
 					cacheMaintenanceStatus: session.cacheMaintenanceStatus,
 					compactionMethods: session.compactionMethods,
@@ -647,6 +648,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			case "set_compaction_method": {
 				session.setCompactionMethod(command.method);
 				return success(id, "set_compaction_method");
+			}
+
+			case "set_cache_aware_target": {
+				session.setCacheAwareTargetTokens(command.tokens);
+				return success(id, "set_cache_aware_target");
 			}
 
 			case "set_cache_maintenance": {
@@ -1005,6 +1011,10 @@ function validateMaintenanceInput(value: unknown): string | undefined {
 		command.mode !== "off"
 	) {
 		return "mode must be 'compact', 'keep-warm', or 'off'.";
+	}
+	if (command.type === "set_cache_aware_target" &&
+		(typeof command.tokens !== "number" || !Number.isSafeInteger(command.tokens) || command.tokens <= 0)) {
+		return "tokens must be a positive safe integer.";
 	}
 	if (command.type === "set_input_active" && typeof command.active !== "boolean") {
 		return "active must be a boolean.";

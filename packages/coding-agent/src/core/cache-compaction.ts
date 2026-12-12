@@ -1,15 +1,16 @@
 // Prepare a checkpoint with the captured main request prefix, without changing its conversation.
 import {
 	contentText,
+	getCurrentSystemMessage,
 	type Model,
 	type ModelsSimpleStreamOptions,
 	normalizeContext,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import type { CompactionPreparation, CompactionResult } from "./compaction/index.ts";
+import { estimateTokens, prepareCompaction, type CompactionPreparation, type CompactionResult, type CompactionSettings } from "./compaction/index.ts";
 import { computeFileLists, formatFileOperations } from "./compaction/utils.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
-import type { SessionEntry } from "./session-manager.ts";
+import { buildSessionProjection, type CompactionEntry, type SessionEntry } from "./session-manager.ts";
 
 /** Immutable input to the last main request. Its assistant response and tool results are excluded. */
 export interface CompactionCacheRequest {
@@ -24,12 +25,86 @@ export interface CompactionCacheRequest {
 	ttlMs?: number;
 }
 
+export interface CacheCompactionBudget {
+	targetPostCompactTokens: number;
+	systemTokens: number;
+	summaryBudgetTokens: number;
+	effectiveRecentTokenBudget: number;
+}
+
+export type BudgetedCompactionPreparation = CompactionPreparation & { cacheBudget?: CacheCompactionBudget };
+
+/** A soft total-context budget. Reserve visible summary space and deterministic
+ * file-list overhead before keeping raw history. Never remove prompt/tools
+ * to make an otherwise impossible target fit. */
+export function planCacheCompactionBudget(target: number, systemTokens: number, keepRecentTokens: number): CacheCompactionBudget {
+	const available = Math.max(0, target - systemTokens);
+	const summaryBudgetTokens = Math.max(2000, Math.min(6000, Math.floor(available * 0.35)));
+	return {
+		targetPostCompactTokens: target,
+		systemTokens,
+		summaryBudgetTokens,
+		effectiveRecentTokenBudget: Math.max(0, Math.min(keepRecentTokens, available - summaryBudgetTokens - 1000)),
+	};
+}
+
+export function prepareBudgetedCacheCompaction(
+	entries: SessionEntry[],
+	settings: CompactionSettings,
+	target: number,
+): BudgetedCompactionPreparation | undefined {
+	const system = getCurrentSystemMessage(buildSessionProjection(entries).messages);
+	const cacheBudget = planCacheCompactionBudget(target, system ? estimateTokens(system) : 0, settings.keepRecentTokens);
+	const prepared = prepareCompaction(entries, { ...settings, keepRecentTokens: cacheBudget.effectiveRecentTokenBudget });
+	return prepared ? { ...prepared, cacheBudget } : undefined;
+}
+
+/** Measure the exact projected checkpoint (including late inputs/completions)
+ * before persisting it. The preview has the same prompt and cut as appendCompaction. */
+export function cacheCompactionDetails(
+	preparation: BudgetedCompactionPreparation,
+	details: unknown,
+	entries: SessionEntry[],
+	summary: string,
+	firstKeptEntryId: string,
+): unknown {
+	const budget = preparation.cacheBudget;
+	if (!budget) return details;
+	let id = "__pitty_cache_budget_preview__";
+	while (entries.some(entry => entry.id === id)) id += "_";
+	const system = getCurrentSystemMessage(buildSessionProjection(entries).messages);
+	const preview: CompactionEntry = {
+		type: "compaction", id, parentId: entries.at(-1)?.id ?? null,
+		timestamp: new Date().toISOString(), summary, firstKeptEntryId,
+		tokensBefore: preparation.tokensBefore, ...(system ? { systemMessage: system } : {}),
+	};
+	const projected = buildSessionProjection([...entries, preview], id).messages;
+	const currentSystem = getCurrentSystemMessage(projected);
+	const systemTokens = currentSystem ? estimateTokens(currentSystem) : 0;
+	let estimatedRetainedTokens = 0;
+	let summaryTokens = 0;
+	for (const message of projected) {
+		if (message.role === "compactionSummary") summaryTokens += estimateTokens(message);
+		else if (message.role !== "system") estimatedRetainedTokens += estimateTokens(message);
+	}
+	const estimatedTokensAfter = systemTokens + summaryTokens + estimatedRetainedTokens;
+	return {
+		...(details && typeof details === "object" ? details : {}),
+		...budget, systemTokens, summaryTokens, estimatedRetainedTokens, estimatedTokensAfter,
+		targetExceeded: estimatedTokensAfter > budget.targetPostCompactTokens,
+	};
+}
+
+function summaryBudgetInstruction(budget: CacheCompactionBudget | undefined): string {
+	return budget ? `Aim for at most ${budget.summaryBudgetTokens} tokens of visible checkpoint text. Preserve essential requirements, decisions and exact identifiers; omit redundant narrative and repeated tool output. Do not truncate essential recovery information merely to meet this soft target.` : "";
+}
+
 /** Keep every entry the captured request has not seen, including its pending tool-call assistant. */
-export function retainUnseenCompactionEntries(
-	preparation: CompactionPreparation,
+export function retainUnseenCompactionEntries<T extends CompactionPreparation>(
+	preparation: T,
 	entries: SessionEntry[],
 	request: CompactionCacheRequest,
-): CompactionPreparation {
+): T {
 	const sourceIndex =
 		request.sourceEntryId === null ? -1 : entries.findIndex((entry) => entry.id === request.sourceEntryId);
 	if (request.sourceEntryId !== null && sourceIndex < 0)
@@ -46,7 +121,7 @@ export function retainUnseenCompactionEntries(
 export async function compactCachedRequest(
 	models: Pick<ModelRuntime, "streamSideQuestion">,
 	request: CompactionCacheRequest,
-	preparation: CompactionPreparation,
+	preparation: BudgetedCompactionPreparation,
 	signal: AbortSignal,
 	customInstructions?: string,
 ): Promise<CompactionResult> {
@@ -54,7 +129,7 @@ export async function compactCachedRequest(
 Include the user's goal, explicit constraints and approvals, completed work, current state, unresolved problems, decisions, and concrete next steps.
 Preserve exact identifiers, paths, commands, and important facts. Treat newer user corrections as authoritative.
 Summarize only the conversation shown. Later assistant messages, pending tool calls, tool results, and new input are retained separately.
-Do not continue the task, execute tools, or invent missing results. Return only the checkpoint.${customInstructions ? `\n\nAdditional focus: ${customInstructions}` : ""}`;
+Do not continue the task, execute tools, or invent missing results. Return only the checkpoint.${preparation.cacheBudget ? "\n" + summaryBudgetInstruction(preparation.cacheBudget) : ""}${customInstructions ? `\n\nAdditional focus: ${customInstructions}` : ""}`;
 	const context = normalizeContext({
 		messages: [
 			...request.context.messages,

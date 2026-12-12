@@ -75,6 +75,7 @@ export type RpcCommand =
 	| { id?: string; type: "compact"; customInstructions?: string }
 	| { id?: string; type: "set_auto_compaction"; enabled: boolean }
 	| { id?: string; type: "set_compaction_method"; method: "cache-aware" | "extension" }
+	| { id?: string; type: "set_cache_aware_target"; tokens: number }
 	| { id?: string; type: "set_cache_maintenance"; mode: "compact" | "keep-warm" | "off" }
 
 	// Retry
@@ -135,6 +136,7 @@ export interface RpcSessionState {
 	sessionName?: string;
 	autoCompactionEnabled: boolean;
 	compactionMethod: AgentSession["compactionMethod"];
+	cacheAwareTargetTokens: AgentSession["cacheAwareTargetTokens"];
 	cacheMaintenance: AgentSession["cacheMaintenance"];
 	cacheMaintenanceStatus: AgentSession["cacheMaintenanceStatus"];
 	compactionMethods: AgentSession["compactionMethods"];
@@ -248,6 +250,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "compact"; success: true; data: CompactionResult }
 	| { id?: string; type: "response"; command: "set_auto_compaction"; success: true }
 	| { id?: string; type: "response"; command: "set_compaction_method"; success: true }
+	| { id?: string; type: "response"; command: "set_cache_aware_target"; success: true }
 	| { id?: string; type: "response"; command: "set_cache_maintenance"; success: true }
 
 	// Retry

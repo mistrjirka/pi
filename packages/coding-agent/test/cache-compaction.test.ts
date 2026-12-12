@@ -13,6 +13,9 @@ import { describe, expect, it } from "vitest";
 import {
 	type CompactionCacheRequest,
 	compactCachedRequest,
+	planCacheCompactionBudget,
+	prepareBudgetedCacheCompaction,
+	cacheCompactionDetails,
 	retainUnseenCompactionEntries,
 } from "../src/core/cache-compaction.ts";
 import { prepareCompaction } from "../src/core/compaction/index.ts";
@@ -217,5 +220,36 @@ describe("compaction maintenance preferences", () => {
 		defaults.setCacheMaintenanceMode("off");
 		expect(defaults.getCompactionMethod()).toBe("extension");
 		expect(defaults.getCacheMaintenanceMode()).toBe("off");
+	});
+});
+
+describe("cache-aware total context budget", () => {
+	it("reserves fixed context and summary before keeping recent messages", () => {
+		expect(planCacheCompactionBudget(20_000, 22_912, 20_000)).toEqual({
+			targetPostCompactTokens: 20_000, systemTokens: 22_912,
+			summaryBudgetTokens: 2_000, effectiveRecentTokenBudget: 0,
+		});
+		const feasible = planCacheCompactionBudget(40_000, 22_912, 20_000);
+		expect(feasible.systemTokens + feasible.summaryBudgetTokens + feasible.effectiveRecentTokenBudget + 1000).toBe(40_000);
+		expect(planCacheCompactionBudget(80_000, 22_912, 20_000).effectiveRecentTokenBudget).toBe(20_000);
+	});
+	it("keeps unseen entries and reports infeasible targets rather than losing them", () => {
+		const { manager, request } = fixture();
+		const prepared = prepareBudgetedCacheCompaction(manager.getBranch(), {
+			enabled: true, reserveTokens: 1000, keepRecentTokens: 20000,
+		}, 1)!;
+		const safe = retainUnseenCompactionEntries(prepared, manager.getBranch(), request);
+		const details = cacheCompactionDetails(safe, { method: "cache-aware" }, manager.getBranch(), "Completed checkpoint", safe.firstKeptEntryId);
+		expect(details).toMatchObject({ method: "cache-aware", targetPostCompactTokens: 1, effectiveRecentTokenBudget: 0, targetExceeded: true });
+		expect(safe.firstKeptEntryId).toBe(manager.getBranch()[manager.getBranch().findIndex(entry => entry.id === request.sourceEntryId) + 1]!.id);
+	});
+	it("persists an independent target and rejects invalid settings", () => {
+		const settings = SettingsManager.inMemory();
+		expect(settings.getCacheAwareTargetTokens()).toBe(40_000);
+		settings.setCacheAwareTargetTokens(20_000);
+		expect(settings.getCacheAwareTargetTokens()).toBe(20_000);
+		expect(settings.getCompactionKeepRecentTokens()).toBe(20_000);
+		expect(() => settings.setCacheAwareTargetTokens(-1)).toThrow();
+		expect(() => settings.setCacheAwareTargetTokens(1.5)).toThrow();
 	});
 });

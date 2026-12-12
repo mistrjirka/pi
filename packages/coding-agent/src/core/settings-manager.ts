@@ -871,6 +871,22 @@ export class SettingsManager {
 		this.save();
 	}
 
+	getCacheAwareTargetTokens(): number {
+		const value = this.settings.compaction?.cacheAwareTargetTokens ?? SETTINGS_DEFAULTS.compaction.cacheAwareTargetTokens;
+		if (!Number.isSafeInteger(value) || value <= 0)
+			throw new Error("compaction.cacheAwareTargetTokens must be a positive safe integer.");
+		return value;
+	}
+
+	setCacheAwareTargetTokens(tokens: number): void {
+		if (!Number.isSafeInteger(tokens) || tokens <= 0)
+			throw new Error("cacheAwareTargetTokens must be a positive safe integer.");
+		this.globalSettings.compaction ??= {};
+		this.globalSettings.compaction.cacheAwareTargetTokens = tokens;
+		this.markModified("compaction", "cacheAwareTargetTokens");
+		this.save();
+	}
+
 	getCompactionEnabled(): boolean {
 		return this.settings.compaction?.enabled ?? SETTINGS_DEFAULTS.compaction.enabled;
 	}
