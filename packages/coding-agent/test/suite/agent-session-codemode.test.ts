@@ -174,7 +174,7 @@ describe("AgentSession codemode tool", () => {
 		harness.setResponses([record]);
 		await harness.session.prompt("on");
 		expect(requestTools[0]).toEqual(expect.arrayContaining(["read", "echo", "codemode"]));
-		expect(requestPrompts[0]).toContain("\n- read: ");
+		expect(requestPrompts[0]).not.toContain("<tools>");
 		expect(codemodeSection(harness)).toBeUndefined();
 
 		// only: the codemode section lists echo, which stays active but is left out of requests.
@@ -189,10 +189,9 @@ describe("AgentSession codemode tool", () => {
 		expect(requestTools[1]).toContain("codemode");
 		expect(requestTools[1]).not.toContain("echo");
 		expect(requestTools[1]).not.toContain("read");
-		// The prompt's tool list matches the declarations: hidden tools are not listed (#10192).
-		expect(requestPrompts[1]).not.toContain("\n- read: ");
-		expect(requestPrompts[1]).toContain("\n- codemode: ");
-		expect(harness.session.systemPrompt).not.toContain("\n- read: ");
+		// Native declarations have no duplicate directory. Hidden tools remain described in codemode.
+		expect(requestPrompts[1]).not.toContain("<tools>");
+		expect(harness.session.systemPrompt).not.toContain("<tools>");
 		// Hidden tools' guidelines move from the rules to their declarations in the codemode section (#10343).
 		expect(section).toContain("- Use read to examine files instead of cat or sed.");
 		expect(requestPrompts[1].replace(section, "")).not.toContain("Use read to examine files");

@@ -11,14 +11,14 @@ export interface BuildSystemPromptOptions {
 	customPrompt?: string;
 	/** Exact full prompt replacement set by a before_agent_start handler. */
 	forceSystemPrompt?: string;
-	/** Tools to include in prompt. Default: [read, bash, edit, write]. */
+	/** Active tools used for rules and skill hints. Default: [read, bash, edit, write]. */
 	selectedTools?: string[];
 	/**
 	 * Selected tools whose declarations requests leave out (`prepareLoadout` hidden declarations).
-	 * They are reachable only through another tool, so the tool list and rules leave them out too.
+	 * They are reachable only through another tool, so the default rules leave them out too.
 	 */
 	hiddenTools?: string[];
-	/** Optional one-line tool snippets keyed by tool name. */
+	/** One-line tool metadata exposed to prompt hooks; omitted from the default prompt. */
 	toolSnippets?: Record<string, string>;
 	/** Guideline bullets contributed by each tool, keyed by tool name. */
 	toolGuidelines?: Record<string, string[]>;
@@ -149,7 +149,6 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		customPrompt,
 		selectedTools,
 		hiddenTools,
-		toolSnippets,
 		toolGuidelines,
 		promptGuidelines,
 		appendSystemPrompt,
@@ -173,10 +172,8 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 	} else {
 		promptSections.preamble =
 			"You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.";
-		const visibleTools = declaredTools.filter((name) => !!toolSnippets[name]);
-		const tools =
-			visibleTools.length > 0 ? visibleTools.map((name) => `- ${name}: ${toolSnippets[name]}`).join("\n") : "(none)";
-		promptSections.tools = `${tools}\n\nAdditional tools may be available.`;
+		// Native tool declarations carry names, descriptions and schemas. Keep routing rules here
+		// without repeating the directory; explicit sections and codemode retain their own guidance.
 		promptSections.rules = buildRules(declaredTools, toolGuidelines, promptGuidelines);
 		promptSections.docs = `Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):
 - Main documentation: ${getReadmePath()}

@@ -14,7 +14,7 @@ const testSkill: Skill = {
 
 describe("buildSystemPrompt", () => {
 	describe("empty tools", () => {
-		test("shows (none) for empty tools list", () => {
+		test("omits the tool directory for an empty tool list", () => {
 			const prompt = buildSystemPrompt({
 				selectedTools: [],
 				contextFiles: [],
@@ -22,7 +22,8 @@ describe("buildSystemPrompt", () => {
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).toContain("<tools>\n(none)\n");
+			expect(prompt).not.toContain("<tools>");
+			expect(prompt).not.toContain("Additional tools may be available.");
 		});
 
 		test("shows file paths guideline even with no tools", () => {
@@ -72,6 +73,22 @@ describe("buildSystemPrompt", () => {
 			expect(buildSystemPrompt({ cwd: "/tmp" })).not.toContain("<model>");
 		});
 
+		test("preserves explicit tools and codemode sections", () => {
+			const prompt = buildSystemPrompt({
+				cwd: "/tmp",
+				selectedTools: ["read"],
+				toolSnippets: { read: "Read file contents" },
+				sections: {
+					tools: "Use the project gateway for archived files.",
+					codemode: "Call archived reads through tools.archive_read(args).",
+				},
+			});
+
+			expect(prompt).toContain("<tools>\nUse the project gateway for archived files.\n</tools>");
+			expect(prompt).toContain("<codemode>\nCall archived reads through tools.archive_read(args).\n</codemode>");
+			expect(prompt).not.toContain("- read: Read file contents");
+		});
+
 		test("preserves an exact forced prompt without sections", () => {
 			expect(buildSystemPrompt({ forceSystemPrompt: "exact", cwd: "/tmp" })).toBe("exact");
 		});
@@ -95,7 +112,7 @@ describe("buildSystemPrompt", () => {
 	});
 
 	describe("default tools", () => {
-		test("includes all default tools when snippets are provided", () => {
+		test("does not repeat declared tool overviews in the system prompt", () => {
 			const prompt = buildSystemPrompt({
 				toolSnippets: {
 					read: "Read file contents",
@@ -108,10 +125,11 @@ describe("buildSystemPrompt", () => {
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).toContain("- read:");
-			expect(prompt).toContain("- bash:");
-			expect(prompt).toContain("- edit:");
-			expect(prompt).toContain("- write:");
+			expect(prompt).not.toContain("<tools>");
+			expect(prompt).not.toContain("- read:");
+			expect(prompt).not.toContain("- bash:");
+			expect(prompt).not.toContain("- edit:");
+			expect(prompt).not.toContain("- write:");
 		});
 
 		test.each([
@@ -146,7 +164,7 @@ describe("buildSystemPrompt", () => {
 	});
 
 	describe("custom tool snippets", () => {
-		test("includes custom tools in available tools section when promptSnippet is provided", () => {
+		test("does not repeat custom tool snippets in the default prompt", () => {
 			const prompt = buildSystemPrompt({
 				selectedTools: ["read", "dynamic_tool"],
 				toolSnippets: {
@@ -157,10 +175,11 @@ describe("buildSystemPrompt", () => {
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).toContain("- dynamic_tool: Run dynamic test behavior");
+			expect(prompt).not.toContain("- dynamic_tool: Run dynamic test behavior");
+			expect(prompt).not.toContain("<tools>");
 		});
 
-		test("omits custom tools from available tools section when promptSnippet is not provided", () => {
+		test("omits custom tool overviews when no snippet is provided", () => {
 			const prompt = buildSystemPrompt({
 				selectedTools: ["read", "dynamic_tool"],
 				contextFiles: [],
@@ -245,10 +264,10 @@ describe("buildSystemPrompt", () => {
 				cwd: process.cwd(),
 			});
 
-		test("leaves hidden tools out of the tool list and rules", () => {
+		test("keeps hidden tools out of rules without repeating a tool directory", () => {
 			const prompt = build(["read", "bash"]);
 
-			expect(prompt).toContain("<tools>\n- run: Run a task\n");
+			expect(prompt).not.toContain("<tools>");
 			expect(prompt).not.toContain("- read: ");
 			expect(prompt).not.toContain("Use read for files.");
 			expect(prompt).not.toContain("Use bash for file operations");
