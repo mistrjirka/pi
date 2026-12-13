@@ -7,8 +7,14 @@ import {
 	normalizeContext,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { estimateTokens, prepareCompaction, type CompactionPreparation, type CompactionResult, type CompactionSettings } from "./compaction/index.ts";
-import { computeFileLists, formatFileOperations } from "./compaction/utils.ts";
+import {
+	type CompactionPreparation,
+	type CompactionResult,
+	type CompactionSettings,
+	estimateTokens,
+	prepareCompaction,
+} from "./compaction/index.ts";
+import { computeFileLists, DECISION_RECONCILIATION_PROMPT, formatFileOperations } from "./compaction/utils.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { buildSessionProjection, type CompactionEntry, type SessionEntry } from "./session-manager.ts";
 
@@ -37,7 +43,11 @@ export type BudgetedCompactionPreparation = CompactionPreparation & { cacheBudge
 /** A soft total-context budget. Reserve visible summary space and deterministic
  * file-list overhead before keeping raw history. Never remove prompt/tools
  * to make an otherwise impossible target fit. */
-export function planCacheCompactionBudget(target: number, systemTokens: number, keepRecentTokens: number): CacheCompactionBudget {
+export function planCacheCompactionBudget(
+	target: number,
+	systemTokens: number,
+	keepRecentTokens: number,
+): CacheCompactionBudget {
 	const available = Math.max(0, target - systemTokens);
 	const summaryBudgetTokens = Math.max(2000, Math.min(6000, Math.floor(available * 0.35)));
 	return {
@@ -54,8 +64,15 @@ export function prepareBudgetedCacheCompaction(
 	target: number,
 ): BudgetedCompactionPreparation | undefined {
 	const system = getCurrentSystemMessage(buildSessionProjection(entries).messages);
-	const cacheBudget = planCacheCompactionBudget(target, system ? estimateTokens(system) : 0, settings.keepRecentTokens);
-	const prepared = prepareCompaction(entries, { ...settings, keepRecentTokens: cacheBudget.effectiveRecentTokenBudget });
+	const cacheBudget = planCacheCompactionBudget(
+		target,
+		system ? estimateTokens(system) : 0,
+		settings.keepRecentTokens,
+	);
+	const prepared = prepareCompaction(entries, {
+		...settings,
+		keepRecentTokens: cacheBudget.effectiveRecentTokenBudget,
+	});
 	return prepared ? { ...prepared, cacheBudget } : undefined;
 }
 
@@ -71,12 +88,17 @@ export function cacheCompactionDetails(
 	const budget = preparation.cacheBudget;
 	if (!budget) return details;
 	let id = "__pitty_cache_budget_preview__";
-	while (entries.some(entry => entry.id === id)) id += "_";
+	while (entries.some((entry) => entry.id === id)) id += "_";
 	const system = getCurrentSystemMessage(buildSessionProjection(entries).messages);
 	const preview: CompactionEntry = {
-		type: "compaction", id, parentId: entries.at(-1)?.id ?? null,
-		timestamp: new Date().toISOString(), summary, firstKeptEntryId,
-		tokensBefore: preparation.tokensBefore, ...(system ? { systemMessage: system } : {}),
+		type: "compaction",
+		id,
+		parentId: entries.at(-1)?.id ?? null,
+		timestamp: new Date().toISOString(),
+		summary,
+		firstKeptEntryId,
+		tokensBefore: preparation.tokensBefore,
+		...(system ? { systemMessage: system } : {}),
 	};
 	const projected = buildSessionProjection([...entries, preview], id).messages;
 	const currentSystem = getCurrentSystemMessage(projected);
@@ -90,13 +112,19 @@ export function cacheCompactionDetails(
 	const estimatedTokensAfter = systemTokens + summaryTokens + estimatedRetainedTokens;
 	return {
 		...(details && typeof details === "object" ? details : {}),
-		...budget, systemTokens, summaryTokens, estimatedRetainedTokens, estimatedTokensAfter,
+		...budget,
+		systemTokens,
+		summaryTokens,
+		estimatedRetainedTokens,
+		estimatedTokensAfter,
 		targetExceeded: estimatedTokensAfter > budget.targetPostCompactTokens,
 	};
 }
 
 function summaryBudgetInstruction(budget: CacheCompactionBudget | undefined): string {
-	return budget ? `Aim for at most ${budget.summaryBudgetTokens} tokens of visible checkpoint text. Preserve essential requirements, decisions and exact identifiers; omit redundant narrative and repeated tool output. Do not truncate essential recovery information merely to meet this soft target.` : "";
+	return budget
+		? `Aim for at most ${budget.summaryBudgetTokens} tokens of visible checkpoint text. Preserve essential requirements, decisions and exact identifiers; omit redundant narrative and repeated tool output. Do not truncate essential recovery information merely to meet this soft target.`
+		: "";
 }
 
 /** Keep every entry the captured request has not seen, including its pending tool-call assistant. */
@@ -128,8 +156,10 @@ export async function compactCachedRequest(
 	const instruction = `Prepare a complete context checkpoint of the conversation above so work can continue after compaction.
 Include the user's goal, explicit constraints and approvals, completed work, current state, unresolved problems, decisions, and concrete next steps.
 Preserve exact identifiers, paths, commands, and important facts. Treat newer user corrections as authoritative.
+Use these headings: Goal; Constraints & Preferences; Progress; Key Decisions; Open Questions; Next Steps; Critical Context. In Key Decisions, keep each current answer/choice, scope, status, and source together. Open Questions contains only unresolved questions needed now; keep future uncertainties as DEFERRED.
+${DECISION_RECONCILIATION_PROMPT}
 Summarize only the conversation shown. Later assistant messages, pending tool calls, tool results, and new input are retained separately.
-Do not continue the task, execute tools, or invent missing results. Return only the checkpoint.${preparation.cacheBudget ? "\n" + summaryBudgetInstruction(preparation.cacheBudget) : ""}${customInstructions ? `\n\nAdditional focus: ${customInstructions}` : ""}`;
+Do not continue the task, execute tools, or invent missing results. Return only the checkpoint.${preparation.cacheBudget ? `\n${summaryBudgetInstruction(preparation.cacheBudget)}` : ""}${customInstructions ? `\n\nAdditional focus: ${customInstructions}` : ""}`;
 	const context = normalizeContext({
 		messages: [
 			...request.context.messages,

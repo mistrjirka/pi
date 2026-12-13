@@ -128,7 +128,7 @@ describe("generateSummary reasoning options", () => {
 		});
 	});
 
-	it("preserves the previous summary without an empty history request for a split turn", async () => {
+	it("updates the previous summary without an empty history request for a split turn", async () => {
 		const preparation: CompactionPreparation = {
 			firstKeptEntryId: "entry-keep",
 			messagesToSummarize: [],
@@ -143,12 +143,59 @@ describe("generateSummary reasoning options", () => {
 		const result = await compact(preparation, createModel(false), "test-key");
 
 		expect(completeSimpleMock).toHaveBeenCalledTimes(1);
-		expect(result.summary).toContain("previous checkpoint");
+		expect(result.summary).toBe("## Goal\nTest summary");
 		const requestContext = completeSimpleMock.mock.calls[0][1] as TranscriptContext;
 		const prompt = JSON.stringify(requestContext.messages);
-		// Regression test for #9652: clear boundaries and continuation wording avoid the reasoning-extraction false positive.
-		expect(prompt).toContain("# Conversation\\n[User]: Summarize this.");
-		expect(prompt).toContain("# Instructions\\nThe messages above are earlier context from an ongoing conversation.");
+		// Regression test for #9652: retain explicit conversation/summary boundaries.
+		expect(prompt).toContain("<conversation>\\n[User]: Summarize this.");
+		expect(prompt).toContain("<previous-summary>\\nprevious checkpoint");
+	});
+
+	it("reconciles an answer in a split turn before publishing the old question", async () => {
+		const stale = "## Key Decisions\nStorage: local JSON only.\n## Next Steps\nAsk the user which storage to use.";
+		const resolved =
+			"## Key Decisions\nStorage: ANSWERED, local JSON; user@42. Migration: DEFERRED, another owner.\n## Open Questions\nPreview font is still unknown.\n## Next Steps\nValidate the local preview.";
+		completeSimpleMock
+			.mockResolvedValueOnce({ ...mockSummaryResponse, content: [{ type: "text", text: stale }] })
+			.mockResolvedValueOnce({ ...mockSummaryResponse, content: [{ type: "text", text: resolved }] });
+		const preparation: CompactionPreparation = {
+			firstKeptEntryId: "kept",
+			messagesToSummarize: messages,
+			turnPrefixMessages: [
+				{ role: "user", content: "Use local JSON. Someone else handles migration.", timestamp: 42 },
+			],
+			isSplitTurn: true,
+			tokensBefore: 100,
+			fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+			settings: { enabled: true, reserveTokens: 2000, keepRecentTokens: 20 },
+		};
+		const result = await compact(preparation, createModel(false), "test-key");
+		expect(completeSimpleMock).toHaveBeenCalledTimes(2);
+		const requestContext = completeSimpleMock.mock.calls[1][1] as TranscriptContext;
+		const secondInput = JSON.stringify(requestContext.messages);
+		expect(secondInput).toContain(stale.replaceAll("\n", "\\n"));
+		expect(secondInput).toContain("Someone else handles migration.");
+		expect(secondInput).toContain("[Source: user@42]");
+		// The old implementation concatenated stale + resolved, resurrecting the question.
+		expect(result.summary).toBe(resolved);
+		expect(result.summary).not.toContain("Ask the user which storage");
+		expect(result.summary).toContain("Preview font is still unknown");
+
+		completeSimpleMock.mockResolvedValueOnce({ ...mockSummaryResponse, content: [{ type: "text", text: resolved }] });
+		const repeated = await compact(
+			{
+				...preparation,
+				messagesToSummarize: [],
+				previousSummary: result.summary,
+				turnPrefixMessages: [{ role: "user", content: "Continue the local preview validation.", timestamp: 43 }],
+			},
+			createModel(false),
+			"test-key",
+		);
+		const repeatContext = completeSimpleMock.mock.calls[2][1] as TranscriptContext;
+		expect(JSON.stringify(repeatContext.messages)).toContain("Storage: ANSWERED, local JSON; user@42");
+		expect(repeated.summary).toBe(resolved);
+		expect(repeated.summary).not.toContain("Ask the user which storage");
 	});
 
 	it("applies custom instructions to the turn prefix summary of a split turn", async () => {

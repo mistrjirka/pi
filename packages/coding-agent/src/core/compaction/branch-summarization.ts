@@ -292,7 +292,10 @@ Use this EXACT format:
 - [Issues preventing progress, if any]
 
 ## Key Decisions
-- **[Decision]**: [Brief rationale]
+- **[Topic]**: [Current answer/decision, scope, ANSWERED / DECIDED / DEFERRED / SUPERSEDED, and source]
+
+## Open Questions
+- [Only unanswered questions needed to continue this branch; mark future uncertainties DEFERRED rather than current blockers]
 
 ## Next Steps
 1. [What should happen next to continue this work]
