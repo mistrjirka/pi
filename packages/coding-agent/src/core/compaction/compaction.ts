@@ -528,7 +528,10 @@ Use this EXACT format:
 - [Issues preventing progress, if any]
 
 ## Key Decisions
-- **[Decision]**: [Brief rationale]
+- **[Topic]**: [Current answer/decision, scope, ANSWERED / DECIDED / DEFERRED / SUPERSEDED, and source]
+
+## Open Questions
+- [Only unanswered questions needed for current work; say none when none remain]
 
 ## Next Steps
 1. [Ordered list of what should happen next]
@@ -540,7 +543,8 @@ Use this EXACT format:
 Keep each section concise. Preserve exact file paths, function names, and error messages.`;
 
 const UPDATE_SUMMARIZATION_INSTRUCTIONS = `Update the existing structured summary with new information. RULES:
-- PRESERVE all existing information from the previous summary
+- RECONCILE the previous summary with newer user answers and evidence; it is fallible historical state
+- PRESERVE still-relevant facts and supported decisions, but replace superseded values and remove resolved questions from blockers/next steps
 - ADD new progress, decisions, and context from the new messages
 - UPDATE the Progress section: move items from "In Progress" to "Done" when completed
 - UPDATE "Next Steps" based on what was accomplished
@@ -566,7 +570,10 @@ Use this EXACT format:
 - [Current blockers - remove if resolved]
 
 ## Key Decisions
-- **[Decision]**: [Brief rationale] (preserve all previous, add new)
+- **[Topic]**: [Current answer/decision, scope, ANSWERED / DECIDED / DEFERRED / SUPERSEDED, and source; update when a later choice replaces it]
+
+## Open Questions
+- [Only unanswered questions needed for current work; do not repeat resolved or deferred questions here]
 
 ## Next Steps
 1. [Update based on current state]
@@ -980,7 +987,7 @@ export async function compact(
 	let summaryUsage: Usage;
 
 	if (isSplitTurn && turnPrefixMessages.length > 0) {
-		let historyText = previousSummary ?? "No prior history.";
+		let historyText = previousSummary;
 		let historyUsage: Usage | undefined;
 		if (messagesToSummarize.length > 0) {
 			const historyResult = await generateSummaryWithUsage(
@@ -1015,9 +1022,11 @@ export async function compact(
 			callbacks,
 			sessionId,
 			customInstructions,
+			historyText,
 		);
-		// Merge into single summary
-		summary = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;
+		// The answering turn must update older questions instead of appending a
+		// second, conflicting state below an unchanged history checkpoint.
+		summary = historyText ? turnPrefixResult.text : `**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;
 		summaryUsage = historyUsage ? combineUsage(historyUsage, turnPrefixResult.usage) : turnPrefixResult.usage;
 	} else {
 		// Just generate history summary
@@ -1074,7 +1083,26 @@ async function generateTurnPrefixSummary(
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
 	customInstructions?: string,
+	previousSummary?: string,
 ): Promise<{ text: string; usage: Usage }> {
+	if (previousSummary) {
+		return generateSummaryWithUsage(
+			messages,
+			model,
+			undefined,
+			apiKey,
+			headers,
+			signal,
+			customInstructions,
+			previousSummary,
+			thinkingLevel,
+			streamFn,
+			env,
+			retry,
+			callbacks,
+			sessionId,
+		);
+	}
 	const llmMessages = convertToLlm(messages);
 	const conversationText = serializeConversation(llmMessages);
 	let promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
